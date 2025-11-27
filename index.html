@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Hinnoittelu - Open Source</title>
+    
+    <script src="https://unpkg.com/maplibre-gl@3.6.0/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@3.6.0/dist/maplibre-gl.css" rel="stylesheet" />
+    
+    <script src="https://unpkg.com/deck.gl@latest/dist.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+
+    <style>
+        body { margin: 0; padding: 0; font-family: sans-serif; overflow: hidden; background: #111; }
+        
+        #container { width: 100vw; height: 100vh; position: relative; }
+
+        /* UI Paneeli */
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            background: rgba(30, 30, 30, 0.9);
+            color: #eee;
+            padding: 20px;
+            border-radius: 8px;
+            width: 280px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            border: 1px solid #444;
+        }
+
+        h2 { margin: 0 0 10px 0; font-size: 16px; }
+        p { font-size: 12px; color: #aaa; margin-bottom: 15px; }
+
+        .file-btn {
+            display: block;
+            background: #4a90e2;
+            color: white;
+            padding: 10px;
+            text-align: center;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+        }
+        .file-btn:hover { background: #357abd; }
+        input[type="file"] { display: none; }
+
+        /* Tooltip */
+        #tooltip {
+            position: absolute;
+            z-index: 20;
+            pointer-events: none;
+            background: rgba(0, 0, 0, 0.9);
+            color: white;
+            padding: 10px;
+            border-radius: 4px;
+            font-size: 12px;
+            display: none;
+            white-space: nowrap;
+            border: 1px solid #666;
+        }
+    </style>
+</head>
+<body>
+
+<div id="tooltip"></div>
+
+<div id="ui-panel">
+    <h2>Hinnoittelu (OpenStreetMap)</h2>
+    <p>Ei API-avaimia. Lataa CSV (esim. paavo_9_muokattu.csv).</p>
+    
+    <label class="file-btn">
+        📂 Valitse CSV-tiedosto
+        <input type="file" id="csv-input" accept=".csv">
+    </label>
+</div>
+
+<div id="container"></div>
+
+<script>
+    // --- 1. MÄÄRITELLÄÄN TYYLI ILMAN TOKENEITA ---
+    // Käytetään CartoDB:n ilmaisia "Dark Matter" -tiiliä, jotka perustuvat OSM-dataan.
+    const MAP_STYLE = {
+        version: 8,
+        sources: {
+            'osm-tiles': {
+                type: 'raster',
+                tiles: [
+                    'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+                    'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+                    'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png'
+                ],
+                tileSize: 256,
+                attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+            }
+        },
+        layers: [{
+            id: 'osm-tiles',
+            type: 'raster',
+            source: 'osm-tiles',
+            minzoom: 0,
+            maxzoom: 22
+        }]
+    };
+
+    // --- 2. ALUSTETAAN KARTTA (Deck.gl + MapLibre) ---
+    const deckgl = new deck.DeckGL({
+        container: 'container',
+        map: maplibregl, // Tärkeä: Kerrotaan Deck.gl:lle että käytetään MapLibreä
+        mapStyle: MAP_STYLE, // Käytetään meidän custom-tyyliä
+        initialViewState: {
+            longitude: 25.0,
+            latitude: 64.0,
+            zoom: 5,
+            pitch: 45,
+            bearing: 0
+        },
+        controller: true,
+        layers: []
+    });
+
+    // --- 3. CSV KÄSITTELY ---
+    document.getElementById('csv-input').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        Papa.parse(file, {
+            header: true,
+            delimiter: ";",
+            dynamicTyping: true,
+            skipEmptyLines: true,
+            complete: (results) => {
+                renderData(results.data);
+            }
+        });
+    });
+
+    function renderData(csvData) {
+        // Suodatetaan ja muokataan data
+        const data = csvData
+            .filter(d => d.x && d.y)
+            .map(d => ({
+                position: [d.x, d.y],
+                nimi: d.Postinumeroalue,
+                // Simuloidaan hinta ja volyymi, koska CSV:ssä on vain sijainnit
+                hinta: 50 + Math.random() * 200, 
+                volyymi: 1000 + Math.random() * 9000
+            }));
+
+        // Luodaan pylväät
+        const layer = new deck.ColumnLayer({
+            id: 'pylvaat',
+            data: data,
+            diskResolution: 6, // 6 = kuusikulmio (kevyempi selaimelle)
+            radius: 200,
+            extruded: true,
+            pickable: true,
+            elevationScale: 5, // Skaalataan korkeutta
+            
+            getPosition: d => d.position,
+            
+            // Väri hinnan mukaan: Halpa=Sininen, Kallis=Punainen
+            getFillColor: d => {
+                const h = d.hinta;
+                if (h > 180) return [255, 50, 50];   // Kallis
+                if (h > 100) return [255, 180, 0];   // Keski
+                return [0, 150, 255];                // Halpa
+            },
+            
+            // Korkeus volyymin mukaan
+            getElevation: d => d.volyymi,
+
+            // Tooltip
+            onHover: ({object, x, y}) => {
+                const el = document.getElementById('tooltip');
+                if (object) {
+                    el.innerHTML = `<b>${object.nimi}</b><br>Hinta: ${object.hinta.toFixed(0)}€<br>Volyymi: ${object.volyymi.toFixed(0)}`;
+                    el.style.display = 'block';
+                    el.style.left = x + 'px';
+                    el.style.top = y + 'px';
+                } else {
+                    el.style.display = 'none';
+                }
+            }
+        });
+
+        deckgl.setProps({
+            layers: [layer],
+            // Lennetään dataan
+            initialViewState: {
+                longitude: 24.94,
+                latitude: 60.17,
+                zoom: 10,
+                pitch: 50,
+                transitionDuration: 2000,
+                transitionInterpolator: new deck.FlyToInterpolator()
+            }
+        });
+    }
+</script>
+
+</body>
+</html>
